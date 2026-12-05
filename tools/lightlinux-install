@@ -1,0 +1,105 @@
+#!/bin/bash
+# lightlinux-install —— 把当前 live 系统安装到磁盘
+# 用法: sudo lightlinux-install [/dev/sdX]
+set -euo pipefail
+
+RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; RST=$'\e[0m'
+say()  { echo -e "${GRN}==>${RST} $*"; }
+warn() { echo -e "${YEL}!! ${RST}$*"; }
+die()  { echo -e "${RED}XX ${RST}$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "请用 sudo 运行：sudo lightlinux-install /dev/sdX"
+
+DEV="${1:-}"
+if [ -z "$DEV" ]; then
+    echo
+    echo "可用的整块磁盘："
+    lsblk -d -o NAME,SIZE,MODEL,TYPE | awk 'NR==1 || $NF=="disk"'
+    echo
+    read -rp "请输入目标磁盘（例如 /dev/sda，数据会被清空）: " DEV
+fi
+[ -n "$DEV" ] || die "未指定磁盘"
+[ -b "$DEV" ] || die "$DEV 不是块设备"
+
+# 只接受整盘（/dev/sdX、/dev/nvme0n1、/dev/vda），拒绝分区
+if [[ "$DEV" =~ [0-9]$ ]] && [[ ! "$DEV" =~ nvme[0-9]+n[0-9]+$ ]]; then
+    die "$DEV 看起来是分区，请填整块磁盘（如 /dev/sda）"
+fi
+
+# 不能是当前 live 介质
+MEDIA=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
+if [ -n "$MEDIA" ]; then
+    MEDIA_DISK=$(echo "$MEDIA" | sed -E 's#/dev/([a-z]+)[0-9]+$#/dev/\1#')
+    [ "$MEDIA_DISK" = "$DEV" ] && die "$DEV 正是当前启动的 live 介质，不能装到它自己身上"
+fi
+
+SIZE=$(lsblk -dno SIZE "$DEV" 2>/dev/null || echo "?")
+echo
+warn  "目标磁盘: $DEV  (容量 $SIZE)"
+warn  "该磁盘上的所有分区和数据将被永久清除！"
+read -rp "确认请输入大写的 YES: " ok
+[ "$ok" = "YES" ] || die "已取消"
+
+say "清除旧分区表..."
+umount "${DEV}"* 2>/dev/null || true
+swapoff -a 2>/dev/null || true
+wipefs -a "$DEV" >/dev/null
+parted -s "$DEV" mklabel gpt
+parted -s "$DEV" mkpart ESP fat32 1MiB 513MiB
+parted -s "$DEV" set 1 esp on
+parted -s "$DEV" mkpart bios_grub 513MiB 514MiB
+parted -s "$DEV" set 2 bios_grub on
+parted -s "$DEV" mkpart root ext4 514MiB 100%
+sleep 2
+udevadm settle
+
+if [[ "$DEV" =~ nvme ]]; then P1="${DEV}p1"; P3="${DEV}p3"; else P1="${DEV}1"; P3="${DEV}3"; fi
+
+say "格式化..."
+mkfs.fat -F32 -n LIGHTEFI "$P1" >/dev/null
+mkfs.ext4 -F -L lightlinux "$P3" >/dev/null
+
+mkdir -p /mnt/target
+mount "$P3" /mnt/target
+mkdir -p /mnt/target/boot/efi
+mount "$P1" /mnt/target/boot/efi
+
+say "复制系统文件（约 1.5GB，请稍候）..."
+rsync -aHAX --numeric-ids \
+    --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run \
+    --exclude=/tmp --exclude=/mnt --exclude=/media --exclude=/live \
+    --exclude=/cow --exclude=/var/cache/apt --exclude=/var/lib/apt/lists \
+    / /mnt/target/
+
+say "配置 fstab..."
+UUID_ROOT=$(blkid -s UUID -o value "$P3")
+UUID_EFI=$(blkid -s UUID -o value "$P1")
+cat > /mnt/target/etc/fstab <<EOF
+UUID=$UUID_ROOT  /          ext4  errors=remount-ro  0 1
+UUID=$UUID_EFI   /boot/efi  vfat  umask=0077         0 1
+EOF
+
+say "生成 initramfs 并安装引导..."
+for d in dev dev/pts proc sys; do mount --bind "/$d" "/mnt/target/$d"; done
+[ -d /sys/firmware/efi/efivars ] && mount --bind /sys/firmware/efi/efivars /mnt/target/sys/firmware/efi/efivars || true
+
+chroot /mnt/target /bin/bash -c "
+set -e
+apt-get purge -y live-boot live-boot-initramfs-tools >/dev/null 2>&1 || true
+rm -f /etc/machine-id; : > /etc/machine-id
+systemctl enable lightdm NetworkManager >/dev/null 2>&1 || true
+update-initramfs -u -k all
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=lightlinux --no-nvram --removable --recheck
+grub-install --target=i386-pc --recheck $DEV
+update-grub
+"
+
+umount /mnt/target/sys/firmware/efi/efivars 2>/dev/null || true
+umount /mnt/target/dev/pts /mnt/target/dev /mnt/target/sys /mnt/target/proc 2>/dev/null || true
+umount /mnt/target/boot/efi /mnt/target
+
+say "安装完成！"
+echo
+echo "  用户: breeze / 密码: breeze  （sudo 免密，默认 shell 为 zsh）"
+echo "  现在可以重启：拔掉 U 盘 / 卸载 ISO，从硬盘启动。"
+echo "  提示：BIOS 中若开启 Secure Boot，请先关闭（本内核模块未签名）。"
