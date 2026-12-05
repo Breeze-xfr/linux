@@ -34,7 +34,8 @@ EOF
 chroot "$ROOTFS" apt-get update
 
 # ---------- 2. 安装软件包 ----------
-chroot "$ROOTFS" apt-get -y --no-install-recommends install \
+chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install \
     systemd-sysv initramfs-tools live-boot \
     xorg xserver-xorg-video-intel xserver-xorg-video-vesa xserver-xorg-video-fbdev \
     xserver-xorg-video-vmware xserver-xorg-input-libinput \
@@ -48,7 +49,9 @@ chroot "$ROOTFS" apt-get -y --no-install-recommends install \
     pipewire pipewire-pulse wireplumber alsa-utils pavucontrol \
     sudo curl wget nano vim-tiny htop pciutils usbutils rsync unzip zip file less \
     locales tzdata keyboard-configuration console-setup \
-    dbus-x11 policykit-1 xdg-utils gvfs-backends
+    dbus-x11 policykit-1 xdg-utils gvfs-backends \
+    bluez bluez-tools wireless-regdb systemd-timesyncd \
+    intel-microcode firmware-sof-signed firmware-brcm80211 firmware-mediatek firmware-ralink
 
 # ---------- 3. 系统配置 ----------
 # 中文环境
@@ -77,6 +80,10 @@ chroot "$ROOTFS" useradd -m -s /usr/bin/zsh -G sudo,audio,video,netdev,plugdev,b
 echo 'breeze:breeze' | chroot "$ROOTFS" chpasswd
 echo 'breeze ALL=(ALL) NOPASSWD:ALL' > "$ROOTFS/etc/sudoers.d/90-breeze"
 chmod 440 "$ROOTFS/etc/sudoers.d/90-breeze"
+
+# 启用服务（chroot 内离线 enable）
+chroot "$ROOTFS" systemctl enable systemd-timesyncd NetworkManager bluetooth lightdm 2>/dev/null || true
+ln -sf /lib/systemd/system/lightdm.service "$ROOTFS/etc/systemd/system/display-manager.service"
 
 # LightDM 自动登录
 mkdir -p "$ROOTFS/etc/lightdm/lightdm.conf.d"
