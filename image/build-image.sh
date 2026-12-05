@@ -34,9 +34,7 @@ EOF
 chroot "$ROOTFS" apt-get update
 
 # ---------- 2. 安装软件包 ----------
-chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
-    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install \
-    systemd-sysv initramfs-tools live-boot \
+PKGS="systemd-sysv initramfs-tools live-boot kmod \
     xorg xserver-xorg-video-intel xserver-xorg-video-vesa xserver-xorg-video-fbdev \
     xserver-xorg-video-vmware xserver-xorg-input-libinput \
     lxde-core lxterminal lxrandr lxinput lightdm lightdm-gtk-greeter \
@@ -51,7 +49,19 @@ chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-reco
     locales tzdata keyboard-configuration console-setup \
     dbus-x11 policykit-1 xdg-utils gvfs-backends \
     bluez bluez-tools wireless-regdb systemd-timesyncd \
-    intel-microcode firmware-sof-signed firmware-brcm80211 firmware-mediatek firmware-ralink
+    intel-microcode firmware-sof-signed firmware-brcm80211"
+
+INSTALL=""
+for p in $PKGS; do
+    if chroot "$ROOTFS" apt-cache show "$p" >/dev/null 2>&1; then
+        INSTALL="$INSTALL $p"
+    else
+        echo "WARN: package not found, skipping: $p"
+    fi
+done
+
+chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $INSTALL
 
 # ---------- 3. 系统配置 ----------
 # 中文环境
