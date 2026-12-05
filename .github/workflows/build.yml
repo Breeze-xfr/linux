@@ -1,0 +1,117 @@
+name: build-light-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: "Kernel version (leave empty for newest 6.12.y longterm)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_BRANCH: "6.12"
+
+jobs:
+  kernel:
+    name: Build kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential flex bison libssl-dev libelf-dev bc dwarves cpio zstd lz4 \
+            rsync kmod wget xz-utils libncurses-dev python3 jq ca-certificates
+
+      - name: Pick kernel version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.kernel_version }}
+          BRANCH: ${{ env.KERNEL_BRANCH }}
+        run: |
+          set -euo pipefail
+          V="${INPUT_VERSION}"
+          if [ -z "$V" ]; then
+            V=$(curl -fsSL https://www.kernel.org/releases.json \
+              | jq -r --arg br "$BRANCH" \
+                  '[.releases[] | select(.moniker=="longterm") | select(.version | startswith($br + "."))] | sort_by(.version | split(".") | map(tonumber)) | last | .version')
+          fi
+          test -n "$V"
+          echo "kver=$V" >> "$GITHUB_OUTPUT"
+          echo "Selected kernel: $V"
+
+      - name: Build bzImage and modules
+        env:
+          V: ${{ steps.ver.outputs.kver }}
+        run: |
+          set -euxo pipefail
+          curl -fsSLO "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${V}.tar.xz"
+          tar -xf "linux-${V}.tar.xz"
+          cd "linux-${V}"
+          make defconfig
+          bash scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/config/kernel-fragment.config"
+          make olddefconfig
+          make -k -j"$(nproc)" bzImage modules
+          KREL=$(make -s kernelrelease)
+          echo "KREL=${KREL}" >> "$GITHUB_ENV"
+          make modules_install INSTALL_MOD_PATH="$GITHUB_WORKSPACE/out" INSTALL_MOD_STRIP=1
+          mkdir -p "$GITHUB_WORKSPACE/art/boot" "$GITHUB_WORKSPACE/art/lib/modules"
+          cp arch/x86/boot/bzImage "$GITHUB_WORKSPACE/art/boot/vmlinuz-${KREL}"
+          cp System.map "$GITHUB_WORKSPACE/art/boot/System.map-${KREL}"
+          cp .config "$GITHUB_WORKSPACE/art/boot/config-${KREL}"
+          cp -a "$GITHUB_WORKSPACE/out/lib/modules/${KREL}" "$GITHUB_WORKSPACE/art/lib/modules/${KREL}"
+          echo "${KREL}" > "$GITHUB_WORKSPACE/art/KERNELRELEASE"
+          du -sh "$GITHUB_WORKSPACE/art"
+          (cd "$GITHUB_WORKSPACE/art" && tar -I 'zstd -T0 -6' -cf "$GITHUB_WORKSPACE/kernel.tar.zst" .)
+          ls -lh "$GITHUB_WORKSPACE/kernel.tar.zst"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: kernel.tar.zst
+          retention-days: 7
+          compression-level: 0
+
+  image:
+    name: Build Debian 12 + LXDE live ISO
+    needs: kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: kernel_dl
+
+      - name: Unpack kernel
+        run: |
+          mkdir -p kernel
+          tar -I zstd -xf kernel_dl/kernel.tar.zst -C kernel
+          cat kernel/KERNELRELEASE
+          ls kernel/boot
+
+      - name: Install image build tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            debootstrap grub-pc-bin grub-efi-amd64-bin grub2-common xorriso mtools squashfs-tools
+
+      - name: Build rootfs and ISO
+        run: |
+          sudo -E bash image/build-image.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iso
+          path: out/*.iso
+          retention-days: 7
+          compression-level: 0
