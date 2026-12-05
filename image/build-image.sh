@@ -49,6 +49,7 @@ PKGS="systemd-sysv initramfs-tools live-boot kmod \
     locales tzdata keyboard-configuration console-setup \
     dbus-x11 policykit-1 xdg-utils gvfs-backends \
     bluez bluez-tools wireless-regdb systemd-timesyncd \
+    grub-pc-bin grub-efi-amd64-bin grub2-common parted dosfstools mtools e2fsprogs \
     intel-microcode firmware-sof-signed firmware-brcm80211"
 
 INSTALL=""
@@ -94,6 +95,23 @@ chmod 440 "$ROOTFS/etc/sudoers.d/90-breeze"
 # 启用服务（chroot 内离线 enable）
 chroot "$ROOTFS" systemctl enable systemd-timesyncd NetworkManager bluetooth lightdm 2>/dev/null || true
 ln -sf /lib/systemd/system/lightdm.service "$ROOTFS/etc/systemd/system/display-manager.service"
+
+# 安装器与桌面入口
+install -Dm755 "$PWD/tools/lightlinux-install" "$ROOTFS/usr/local/sbin/lightlinux-install"
+cat > "$ROOTFS/usr/share/applications/lightlinux-install.desktop" <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=安装 Light Linux 到硬盘
+Comment=把当前系统安装到磁盘（会清空目标磁盘）
+Exec=lxterminal -e "sudo lightlinux-install"
+Icon=drive-harddisk
+Terminal=false
+Categories=System;
+DESK
+mkdir -p "$ROOTFS/home/breeze/Desktop"
+cp "$ROOTFS/usr/share/applications/lightlinux-install.desktop" "$ROOTFS/home/breeze/Desktop/"
+chmod +x "$ROOTFS/home/breeze/Desktop/lightlinux-install.desktop"
+chown -R 1000:1000 "$ROOTFS/home/breeze/Desktop" 2>/dev/null || true
 
 # LightDM 自动登录
 mkdir -p "$ROOTFS/etc/lightdm/lightdm.conf.d"
